@@ -430,6 +430,7 @@ public:
 	V4L2Subdevice *subdev(const MediaEntity *entity);
 	std::shared_ptr<MediaDevice> converter() { return converter_; }
 	bool swIspEnabled() const { return swIspEnabled_; }
+	bool preferPackedBayer() const { return preferPackedBayer_; }
 
 protected:
 	int queueRequestDevice(Camera *camera, Request *request) override;
@@ -463,6 +464,7 @@ private:
 
 	std::shared_ptr<MediaDevice> converter_;
 	bool swIspEnabled_ = false;
+	bool preferPackedBayer_ = true;
 };
 
 /* -----------------------------------------------------------------------------
@@ -1237,7 +1239,12 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	 * the CSI receives sometimes hands over corrupt frames. With unpacked
 	 * formats this causes OOB array accesses in the software ISP, due to
 	 * some of the unused high bits being 1 in these corrupt frames.
+	 *
+	 * The configuration file can ask for unpacked formats instead, for
+	 * receivers that overflow on packed ones (the IPU6 ISYS with some
+	 * sensors: "Transfer FIFO overflow" in the binned modes).
 	 */
+	const bool preferPacked = data_->pipe()->preferPackedBayer();
 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
 	pipeConfig_ = nullptr;
 
@@ -1261,8 +1268,11 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
 		    captureSize.width >= maxRawStreamSize.width &&
 		    captureSize.height >= maxRawStreamSize.height) {
+			const bool betterPacking = preferPacked
+							   ? !curCfgPacked && newCfgPacked
+							   : curCfgPacked && !newCfgPacked;
 			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize ||
-			    (captureSize <= pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
+			    (captureSize <= pipeConfig_->captureSize && betterPacking))
 				pipeConfig_ = pipeConfig;
 		}
 
@@ -1937,6 +1947,19 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
 		auto name = entry["driver"].get<std::string>();
 		if (name != info.driver)
 			continue;
+
+		std::optional<std::string> packing = entry["bayer_packing"].get<std::string>();
+		if (packing) {
+			if (*packing == "unpacked")
+				preferPackedBayer_ = false;
+			else if (*packing == "packed")
+				preferPackedBayer_ = true;
+			else
+				LOG(SimplePipeline, Warning)
+					<< "Unknown bayer_packing \"" << *packing
+					<< "\" for " << info.driver
+					<< ", expected \"packed\" or \"unpacked\"";
+		}
 
 		swIspEnabled = entry["software_isp"].get<bool>();
 		if (swIspEnabled) {
