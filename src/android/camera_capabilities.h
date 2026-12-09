@@ -17,6 +17,7 @@
 #include <libcamera/camera.h>
 #include <libcamera/formats.h>
 #include <libcamera/geometry.h>
+#include <libcamera/orientation.h>
 
 #include "camera_metadata.h"
 
@@ -26,10 +27,12 @@ public:
 	CameraCapabilities() = default;
 
 	int initialize(std::shared_ptr<libcamera::Camera> camera,
-		       int orientation, int facing);
+		       int orientation, int facing,
+		       libcamera::Orientation imageOrientation);
 
 	CameraMetadata *staticMetadata() const { return staticMetadata_.get(); }
 	libcamera::PixelFormat toPixelFormat(int format) const;
+	libcamera::Orientation imageOrientation() const { return imageOrientation_; }
 	unsigned int maxJpegBufferSize() const { return maxJpegBufferSize_; }
 
 	std::unique_ptr<CameraMetadata> requestTemplateManual() const;
@@ -70,6 +73,7 @@ private:
 
 	int facing_;
 	int orientation_;
+	libcamera::Orientation imageOrientation_ = libcamera::Orientation::Rotate0;
 	bool rawStreamAvailable_;
 	int64_t maxFrameDuration_;
 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;

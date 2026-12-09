@@ -402,10 +402,12 @@ void CameraCapabilities::computeHwLevel(
 }
 
 int CameraCapabilities::initialize(std::shared_ptr<Camera> camera,
-				   int orientation, int facing)
+				   int orientation, int facing,
+				   Orientation imageOrientation)
 {
 	camera_ = camera;
 	orientation_ = orientation;
+	imageOrientation_ = imageOrientation;
 	facing_ = facing;
 	rawStreamAvailable_ = false;
 	maxFrameDuration_ = 0;
@@ -439,6 +441,7 @@ CameraCapabilities::initializeYUVResolutions(const PixelFormat &pixelFormat,
 		LOG(HAL, Error) << "Failed to get supported YUV resolutions";
 		return supportedResolutions;
 	}
+	cameraConfig->orientation = imageOrientation_;
 
 	StreamConfiguration &cfg = cameraConfig->at(0);
 
@@ -470,6 +473,7 @@ CameraCapabilities::initializeRawResolutions(const PixelFormat &pixelFormat)
 		LOG(HAL, Error) << "Failed to get supported Raw resolutions";
 		return supportedResolutions;
 	}
+	cameraConfig->orientation = imageOrientation_;
 
 	StreamConfiguration &cfg = cameraConfig->at(0);
 	const StreamFormats &formats = cfg.formats();
@@ -496,6 +500,7 @@ int CameraCapabilities::initializeStreamConfigurations()
 		LOG(HAL, Error) << "Failed to get maximum resolution";
 		return -EINVAL;
 	}
+	cameraConfig->orientation = imageOrientation_;
 	StreamConfiguration &cfg = cameraConfig->at(0);
 
 	/*
@@ -779,6 +784,7 @@ int CameraCapabilities::initializeStaticMetadata()
 		staticMetadata_.reset();
 		return -ENODEV;
 	}
+	cameraConfig->orientation = imageOrientation_;
 
 	int ret = camera_->configure(cameraConfig.get());
 	if (ret) {

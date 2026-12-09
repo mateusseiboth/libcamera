@@ -23,6 +23,7 @@
 #include <libcamera/fence.h>
 #include <libcamera/formats.h>
 #include <libcamera/geometry.h>
+#include <libcamera/orientation.h>
 #include <libcamera/property_ids.h>
 
 #include "system/graphics.h"
@@ -377,7 +378,55 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
 		orientation_ = 0;
 	}
 
-	return capabilities_.initialize(camera_, orientation_, facing_);
+	/*
+	 * libcamera turns the images upright with the sensor flips when it
+	 * can, and Android turns them again by ANDROID_SENSOR_ORIENTATION.
+	 * Report only the rotation libcamera leaves to do, and ask for that
+	 * orientation in every configuration: a request for upright images
+	 * that libcamera cannot meet comes back Adjusted, which the HAL
+	 * treats as a failure.
+	 */
+	const Orientation imageOrientation = deliveredOrientation();
+	switch (imageOrientation) {
+	case Orientation::Rotate0:
+		orientation_ = 0;
+		break;
+	case Orientation::Rotate90:
+		orientation_ = 270;
+		break;
+	case Orientation::Rotate180:
+		orientation_ = 180;
+		break;
+	case Orientation::Rotate270:
+		orientation_ = 90;
+		break;
+	default:
+		LOG(HAL, Warning)
+			<< "Images come " << imageOrientation
+			<< ", reporting orientation " << orientation_;
+		break;
+	}
+
+	return capabilities_.initialize(camera_, orientation_, facing_,
+					imageOrientation);
+}
+
+/*
+ * The orientation of the images the camera delivers when asked for upright
+ * ones: what remains of the mounting rotation after the sensor flips.
+ */
+Orientation CameraDevice::deliveredOrientation() const
+{
+	std::unique_ptr<CameraConfiguration> config =
+		camera_->generateConfiguration({ StreamRole::Viewfinder });
+	if (!config)
+		return Orientation::Rotate0;
+
+	config->orientation = Orientation::Rotate0;
+	if (config->validate() == CameraConfiguration::Invalid)
+		return Orientation::Rotate0;
+
+	return config->orientation;
 }
 
 /*
@@ -546,6 +595,7 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		LOG(HAL, Error) << "Failed to generate camera configuration";
 		return -EINVAL;
 	}
+	config->orientation = capabilities_.imageOrientation();
 
 	/*
 	 * Clear and remove any existing configuration from previous calls, and
