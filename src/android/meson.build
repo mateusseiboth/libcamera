@@ -41,14 +41,18 @@ subdir('cros')
 subdir('jpeg')
 subdir('mm')
 
-android_camera_metadata_sources = files([
-    'metadata/camera_metadata.c',
-])
+# The aosp platform links the platform's libcamera_metadata instead.
+android_camera_metadata = []
+if get_option('android_platform') != 'aosp'
+    android_camera_metadata_sources = files([
+        'metadata/camera_metadata.c',
+    ])
 
-android_camera_metadata = static_library('camera_metadata',
-                                         android_camera_metadata_sources,
-                                         c_args : '-Wno-shadow',
-                                         include_directories : android_includes)
+    android_camera_metadata = static_library('camera_metadata',
+                                             android_camera_metadata_sources,
+                                             c_args : '-Wno-shadow',
+                                             include_directories : android_includes)
+endif
 
 libcamera_hal = shared_library('libcamera-hal',
                                android_hal_sources,

@@ -12,6 +12,15 @@ if platform == 'generic'
     else
         android_hal_sources += files(['libhardware_stub.c'])
     endif
+elif platform == 'aosp'
+    android_hal_sources += files(['aosp_camera_buffer.cpp',
+                                  'aosp_frame_buffer_allocator.cpp',
+                                  'aosp_plane_layout.cpp'])
+    android_deps += [
+        dependency('libcamera_metadata'),
+        dependency('libhardware'),
+        dependency('libui'),
+    ]
 elif platform == 'cros'
     android_hal_sources += files(['cros_camera_buffer.cpp',
                                   'cros_frame_buffer_allocator.cpp'])
