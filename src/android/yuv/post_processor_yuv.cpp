@@ -25,6 +25,9 @@ LOG_DEFINE_CATEGORY(YUV)
 int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
 				const StreamConfiguration &outCfg)
 {
+	if (FrameConverter::isSupported(inCfg.pixelFormat))
+		return configureConversion(inCfg, outCfg);
+
 	if (inCfg.pixelFormat != outCfg.pixelFormat) {
 		LOG(YUV, Error) << "Pixel format conversion is not supported"
 				<< " (from " << inCfg.pixelFormat
@@ -49,8 +52,57 @@ int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
 	return 0;
 }
 
+int PostProcessorYuv::configureConversion(const StreamConfiguration &inCfg,
+					  const StreamConfiguration &outCfg)
+{
+	if (outCfg.pixelFormat != formats::NV12) {
+		LOG(YUV, Error) << "Unsupported output format " << outCfg.pixelFormat;
+		return -EINVAL;
+	}
+
+	converter_ = std::make_unique<FrameConverter>();
+	return converter_->configure(inCfg, outCfg.size);
+}
+
+void PostProcessorYuv::processConversion(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+{
+	CameraBuffer *destination = streamBuffer->dstBuffer.get();
+
+	if (destination->numPlanes() != 2) {
+		LOG(YUV, Error) << "Invalid number of destination planes: "
+				<< destination->numPlanes();
+		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
+		return;
+	}
+
+	const MappedFrameBuffer source(streamBuffer->srcBuffer,
+				       MappedFrameBuffer::MapFlag::Read);
+	if (!source.isValid() || destination->plane(0).empty() ||
+	    destination->plane(1).empty()) {
+		LOG(YUV, Error) << "Failed to map the buffers";
+		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
+		return;
+	}
+
+	int ret = converter_->convert(source,
+				      destination->plane(0).data(), destination->stride(0),
+				      destination->plane(1).data(), destination->stride(1));
+	if (ret) {
+		LOG(YUV, Error) << "Failed to convert the frame: " << ret;
+		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
+		return;
+	}
+
+	processComplete.emit(streamBuffer, PostProcessor::Status::Success);
+}
+
 void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 {
+	if (converter_) {
+		processConversion(streamBuffer);
+		return;
+	}
+
 	const FrameBuffer &source = *streamBuffer->srcBuffer;
 	CameraBuffer *destination = streamBuffer->dstBuffer.get();
 
@@ -66,15 +118,21 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 		return;
 	}
 
+	/* Gralloc may pad the lines of the destination. */
+	const unsigned int destinationStrideY =
+		destination->stride(0) ? destination->stride(0) : destinationStride_[0];
+	const unsigned int destinationStrideUV =
+		destination->stride(1) ? destination->stride(1) : destinationStride_[1];
+
 	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
 				    sourceStride_[0],
 				    sourceMapped.planes()[1].data(),
 				    sourceStride_[1],
 				    sourceSize_.width, sourceSize_.height,
 				    destination->plane(0).data(),
-				    destinationStride_[0],
+				    destinationStrideY,
 				    destination->plane(1).data(),
-				    destinationStride_[1],
+				    destinationStrideUV,
 				    destinationSize_.width,
 				    destinationSize_.height,
 				    libyuv::FilterMode::kFilterBilinear);

@@ -33,6 +33,11 @@ public:
 	CameraMetadata *staticMetadata() const { return staticMetadata_.get(); }
 	libcamera::PixelFormat toPixelFormat(int format) const;
 	libcamera::Orientation imageOrientation() const { return imageOrientation_; }
+	/*
+	 * The libcamera format every stream is made from, when the camera
+	 * produces no YUV; invalid when it does.
+	 */
+	libcamera::PixelFormat yuvSourceFormat() const { return yuvSourceFormat_; }
 	unsigned int maxJpegBufferSize() const { return maxJpegBufferSize_; }
 
 	std::unique_ptr<CameraMetadata> requestTemplateManual() const;
@@ -74,6 +79,7 @@ private:
 	int facing_;
 	int orientation_;
 	libcamera::Orientation imageOrientation_ = libcamera::Orientation::Rotate0;
+	libcamera::PixelFormat yuvSourceFormat_;
 	bool rawStreamAvailable_;
 	int64_t maxFrameDuration_;
 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;

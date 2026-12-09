@@ -23,6 +23,9 @@
 
 #include <libcamera/formats.h>
 
+#include "libcamera/internal/formats.h"
+#include "libcamera/internal/mapped_framebuffer.h"
+
 using namespace libcamera;
 using namespace std::chrono_literals;
 
@@ -36,7 +39,7 @@ PostProcessorJpeg::PostProcessorJpeg(CameraDevice *const device)
 int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
 				 const StreamConfiguration &outCfg)
 {
-	if (inCfg.size != outCfg.size) {
+	if (inCfg.size != outCfg.size && !FrameConverter::isSupported(inCfg.pixelFormat)) {
 		LOG(JPEG, Error) << "Mismatch of input and output stream sizes";
 		return -EINVAL;
 	}
@@ -47,6 +50,21 @@ int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
 	}
 
 	streamSize_ = outCfg.size;
+
+	if (FrameConverter::isSupported(inCfg.pixelFormat)) {
+		converter_ = std::make_unique<FrameConverter>();
+		int ret = converter_->configure(inCfg, outCfg.size);
+		if (ret)
+			return ret;
+
+		const PixelFormatInfo &nv12 = PixelFormatInfo::info(formats::NV12);
+		converted_.resize(nv12.frameSize(outCfg.size, 1));
+
+		StreamConfiguration convertedCfg;
+		convertedCfg.pixelFormat = formats::NV12;
+		convertedCfg.size = outCfg.size;
+		return convertedEncoder_.configure(convertedCfg);
+	}
 
 	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat);
 
@@ -106,9 +124,38 @@ void PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
 	}
 }
 
+int PostProcessorJpeg::encodeConverted(Camera3RequestDescriptor::StreamBuffer *streamBuffer,
+				       std::span<const uint8_t> exifData,
+				       unsigned int quality)
+{
+	const MappedFrameBuffer source(streamBuffer->srcBuffer,
+				       MappedFrameBuffer::MapFlag::Read);
+	if (!source.isValid())
+		return -EINVAL;
+
+	const PixelFormatInfo &nv12 = PixelFormatInfo::info(formats::NV12);
+	const unsigned int strideY = nv12.stride(streamSize_.width, 0, 1);
+	const unsigned int strideUV = nv12.stride(streamSize_.width, 1, 1);
+	const size_t sizeY = nv12.planeSize(streamSize_, 0, 1);
+	uint8_t *y = converted_.data();
+	uint8_t *uv = converted_.data() + sizeY;
+
+	int ret = converter_->convert(source, y, strideY, uv, strideUV);
+	if (ret)
+		return ret;
+
+	const std::vector<std::span<uint8_t>> planes{
+		{ y, sizeY },
+		{ uv, converted_.size() - sizeY },
+	};
+
+	return convertedEncoder_.encode(planes, streamBuffer->dstBuffer->plane(0),
+					exifData, quality);
+}
+
 void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 {
-	ASSERT(encoder_);
+	ASSERT(encoder_ || converter_);
 
 	const FrameBuffer &source = *streamBuffer->srcBuffer;
 	CameraBuffer *destination = streamBuffer->dstBuffer.get();
@@ -170,7 +217,7 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
 		uint8_t quality = ret ? *entry.data.u8 : 95;
 		resultMetadata->addEntry(ANDROID_JPEG_THUMBNAIL_QUALITY, quality);
 
-		if (thumbnailSize != Size(0, 0)) {
+		if (thumbnailSize != Size(0, 0) && !converter_) {
 			std::vector<unsigned char> thumbnail;
 			generateThumbnail(source, thumbnailSize, quality, &thumbnail);
 			if (!thumbnail.empty())
@@ -202,7 +249,9 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
 	const uint8_t quality = ret ? *entry.data.u8 : 95;
 	resultMetadata->addEntry(ANDROID_JPEG_QUALITY, quality);
 
-	int jpeg_size = encoder_->encode(streamBuffer, exif.data(), quality);
+	int jpeg_size = converter_
+				? encodeConverted(streamBuffer, exif.data(), quality)
+				: encoder_->encode(streamBuffer, exif.data(), quality);
 	if (jpeg_size < 0) {
 		LOG(JPEG, Error) << "Failed to encode stream image";
 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);

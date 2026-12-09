@@ -18,6 +18,7 @@
 
 #include <libcamera/camera.h>
 #include <libcamera/framebuffer.h>
+#include <libcamera/framebuffer_allocator.h>
 #include <libcamera/geometry.h>
 #include <libcamera/pixel_format.h>
 
@@ -165,6 +166,7 @@ private:
 	};
 
 	int waitFence(int fence);
+	libcamera::FrameBuffer *getSourceBuffer();
 
 	CameraDevice *const cameraDevice_;
 	const libcamera::CameraConfiguration *config_;
@@ -174,6 +176,8 @@ private:
 	const unsigned int index_;
 
 	std::unique_ptr<PlatformFrameBufferAllocator> allocator_;
+	/* Sources of converted streams, allocated by libcamera. */
+	std::unique_ptr<libcamera::FrameBufferAllocator> cameraAllocator_;
 	std::vector<std::unique_ptr<libcamera::FrameBuffer>> allocatedBuffers_;
 	std::vector<libcamera::FrameBuffer *> buffers_ LIBCAMERA_TSA_GUARDED_BY(mutex_);
 	/*

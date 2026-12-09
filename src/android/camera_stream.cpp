@@ -16,6 +16,7 @@
 #include <libcamera/formats.h>
 
 #include "jpeg/post_processor_jpeg.h"
+#include "yuv/frame_converter.h"
 #include "yuv/post_processor_yuv.h"
 
 #include "camera_buffer.h"
@@ -70,6 +71,7 @@ CameraStream::~CameraStream()
 	 */
 	allocatedBuffers_.clear();
 	allocator_.reset();
+	cameraAllocator_.reset();
 }
 
 const StreamConfiguration &CameraStream::configuration() const
@@ -182,9 +184,12 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 		streamBuffer->fence.reset();
 	}
 
-	const StreamConfiguration &output = configuration();
+	/* The destination is the Android buffer, in the Android format and size. */
+	const PixelFormat outFormat =
+		cameraDevice_->capabilities()->toPixelFormat(camera3Stream_->format);
+	const Size outSize(camera3Stream_->width, camera3Stream_->height);
 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
-		*streamBuffer->camera3Buffer, output.pixelFormat, output.size,
+		*streamBuffer->camera3Buffer, outFormat, outSize,
 		PROT_READ | PROT_WRITE);
 	if (!streamBuffer->dstBuffer->isValid()) {
 		LOG(HAL, Error) << "Failed to create destination buffer";
@@ -211,6 +216,9 @@ FrameBuffer *CameraStream::getBuffer()
 
 	MutexLocker locker(*mutex_);
 
+	if (FrameConverter::isSupported(configuration().pixelFormat))
+		return getSourceBuffer();
+
 	if (buffers_.empty()) {
 		/*
 		 * Use HAL_PIXEL_FORMAT_YCBCR_420_888 unconditionally.
@@ -226,6 +234,37 @@ FrameBuffer *CameraStream::getBuffer()
 							camera3Stream_->usage);
 		allocatedBuffers_.push_back(std::move(frameBuffer));
 		buffers_.emplace_back(allocatedBuffers_.back().get());
+	}
+
+	FrameBuffer *buffer = buffers_.back();
+	buffers_.pop_back();
+
+	return buffer;
+}
+
+/*
+ * The libcamera stream of converted streams carries RGB or greyscale, which the
+ * converters read in libcamera's own layout: let libcamera allocate it.
+ */
+FrameBuffer *CameraStream::getSourceBuffer()
+{
+	if (!cameraAllocator_) {
+		cameraAllocator_ =
+			std::make_unique<FrameBufferAllocator>(cameraDevice_->camera());
+		int ret = cameraAllocator_->allocate(stream());
+		if (ret < 0) {
+			LOG(HAL, Error) << "Failed to allocate source buffers: " << ret;
+			cameraAllocator_.reset();
+			return nullptr;
+		}
+
+		for (const auto &buffer : cameraAllocator_->buffers(stream()))
+			buffers_.push_back(buffer.get());
+	}
+
+	if (buffers_.empty()) {
+		LOG(HAL, Error) << "No free source buffer";
+		return nullptr;
 	}
 
 	FrameBuffer *buffer = buffers_.back();

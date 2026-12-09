@@ -91,6 +91,7 @@ private:
 			  libcamera::PixelFormat pixelFormat,
 			  const libcamera::Size &size);
 	void abortRequest(Camera3RequestDescriptor *descriptor) const;
+	void returnInternalBuffers(Camera3RequestDescriptor *descriptor);
 	bool isValidRequest(camera3_capture_request_t *request) const;
 	void notifyShutter(uint32_t frameNumber, uint64_t timestamp);
 	void notifyError(uint32_t frameNumber, camera3_stream_t *stream,
