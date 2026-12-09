@@ -46,6 +46,7 @@ file structure:
         supported_devices:
           - driver: # driver name, e.g. `mxc-isi`
             software_isp: # true/false
+            bayer_packing: # packed/unpacked
     software_isp:
       copy_input_buffer: # true/false
       measure:
@@ -156,6 +157,13 @@ pipelines.simple.supported_devices.driver, pipelines.simple.supported_devices.so
    Example `driver` value: ``mxc-isi``
 
    Example `software_isp` value: ``true``
+
+pipelines.simple.supported_devices.bayer_packing
+   When the capture device offers a Bayer format both CSI-2 packed and
+   unpacked, pick ``packed`` (the default) or ``unpacked``. Some receivers
+   overflow on packed formats.
+
+   Example value: ``unpacked``
 
 software_isp.copy_input_buffer
    Define whether input buffers should be copied into standard (cached)
