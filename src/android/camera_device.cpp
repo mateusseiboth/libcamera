@@ -58,6 +58,41 @@ struct Camera3StreamConfig {
 };
 
 /*
+ * One libcamera stream for all the streams of a camera without YUV output, at
+ * the size of the largest of them: the first stream is made from it
+ * (Internal), the others are mapped on it. Each is cropped to its aspect ratio,
+ * scaled and converted in software.
+ */
+Camera3StreamConfig convertedStreamConfig(const std::vector<camera3_stream_t *> &streams,
+					  const PixelFormat &sourceFormat)
+{
+	Camera3StreamConfig streamConfig;
+	streamConfig.config.pixelFormat = sourceFormat;
+
+	uint64_t largestArea = 0;
+	for (const camera3_stream_t *stream : streams) {
+		const uint64_t area = static_cast<uint64_t>(stream->width) * stream->height;
+		if (area <= largestArea)
+			continue;
+
+		largestArea = area;
+		streamConfig.config.size = Size(stream->width, stream->height);
+	}
+
+	for (camera3_stream_t *stream : streams) {
+		const CameraStream::Type type = streamConfig.streams.empty()
+							? CameraStream::Type::Internal
+							: CameraStream::Type::Mapped;
+		streamConfig.streams.push_back({ stream, type });
+	}
+
+	LOG(HAL, Info) << "Making " << streams.size() << " streams from "
+		       << streamConfig.config.toString();
+
+	return streamConfig;
+}
+
+/*
  * Reorder the configurations so that libcamera::Camera can accept them as much
  * as possible. The sort rule is as follows.
  * 1.) The configuration for NV12 request whose resolution is the largest.
@@ -608,6 +643,13 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	std::vector<Camera3StreamConfig> streamConfigs;
 	streamConfigs.reserve(stream_list->num_streams);
 
+	/*
+	 * A camera without YUV output (the software ISP gives RGB) makes all
+	 * the streams from a single libcamera stream, in software.
+	 */
+	const PixelFormat sourceFormat = capabilities_.yuvSourceFormat();
+	std::vector<camera3_stream_t *> convertedStreams;
+
 	/* First handle all non-MJPEG streams. */
 	camera3_stream_t *jpegStream = nullptr;
 	for (unsigned int i = 0; i < stream_list->num_streams; ++i) {
@@ -642,6 +684,17 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 			return -EINVAL;
 		}
 #endif
+
+		if (sourceFormat.isValid()) {
+			/*
+			 * Written by software, and NV12 for gralloc: the camera
+			 * usage makes IMPLEMENTATION_DEFINED a YUV buffer.
+			 */
+			stream->usage |= GRALLOC_USAGE_HW_CAMERA_WRITE |
+					 GRALLOC_USAGE_SW_WRITE_OFTEN;
+			convertedStreams.push_back(stream);
+			continue;
+		}
 
 		/* Defer handling of MJPEG streams until all others are known. */
 		if (stream->format == HAL_PIXEL_FORMAT_BLOB) {
@@ -754,6 +807,9 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		streamConfigs[index].streams.push_back({ jpegStream, type });
 	}
 
+	if (!convertedStreams.empty())
+		streamConfigs.push_back(convertedStreamConfig(convertedStreams, sourceFormat));
+
 	sortCamera3StreamConfigs(streamConfigs, jpegStream);
 	for (const auto &streamConfig : streamConfigs) {
 		config->addConfiguration(streamConfig.config);
@@ -771,9 +827,11 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 			 * optional set of Mapped streams derived from the
 			 * Direct stream. Cache the Direct stream pointer, to
 			 * be used when constructing the subsequent mapped
-			 * streams.
+			 * streams. Converted streams map on an Internal one.
 			 */
-			if (stream.type == CameraStream::Type::Direct)
+			if (stream.type == CameraStream::Type::Direct ||
+			    (stream.type == CameraStream::Type::Internal &&
+			     sourceFormat.isValid()))
 				sourceStream = &streams_.back();
 		}
 	}
@@ -1226,6 +1284,7 @@ void CameraDevice::requestComplete(Request *request)
 				<< request->status();
 
 		abortRequest(descriptor);
+		returnInternalBuffers(descriptor);
 		completeDescriptor(descriptor);
 
 		return;
@@ -1293,19 +1352,28 @@ void CameraDevice::requestComplete(Request *request)
 		if (ret) {
 			setBufferStatus(*buffer, Camera3RequestDescriptor::Status::Error);
 			descriptor->pendingStreamsToProcess_.erase(stream);
-
-			/*
-			 * If the framebuffer is internal to CameraStream return
-			 * it back now that we're done processing it.
-			 */
-			if (buffer->internalBuffer)
-				stream->putBuffer(buffer->internalBuffer);
 		}
 	}
 
 	if (descriptor->pendingStreamsToProcess_.empty()) {
 		locker.unlock();
+		returnInternalBuffers(descriptor);
 		completeDescriptor(descriptor);
+	}
+}
+
+/*
+ * Return the framebuffers internal to the CameraStreams of a request once no
+ * stream reads them any more: the converted streams all read one source buffer.
+ */
+void CameraDevice::returnInternalBuffers(Camera3RequestDescriptor *descriptor)
+{
+	for (Camera3RequestDescriptor::StreamBuffer &buffer : descriptor->buffers_) {
+		if (!buffer.internalBuffer)
+			continue;
+
+		buffer.stream->putBuffer(buffer.internalBuffer);
+		buffer.internalBuffer = nullptr;
 	}
 }
 
@@ -1418,13 +1486,6 @@ void CameraDevice::streamProcessingComplete(Camera3RequestDescriptor::StreamBuff
 {
 	setBufferStatus(*streamBuffer, status);
 
-	/*
-	 * If the framebuffer is internal to CameraStream return it back now
-	 * that we're done processing it.
-	 */
-	if (streamBuffer->internalBuffer)
-		streamBuffer->stream->putBuffer(streamBuffer->internalBuffer);
-
 	Camera3RequestDescriptor *request = streamBuffer->request;
 
 	{
@@ -1434,6 +1495,8 @@ void CameraDevice::streamProcessingComplete(Camera3RequestDescriptor::StreamBuff
 		if (!request->pendingStreamsToProcess_.empty())
 			return;
 	}
+
+	returnInternalBuffers(request);
 
 	completeDescriptor(streamBuffer->request);
 }

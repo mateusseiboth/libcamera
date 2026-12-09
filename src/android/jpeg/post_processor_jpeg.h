@@ -7,7 +7,11 @@
 
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include "../post_processor.h"
+#include "../yuv/frame_converter.h"
 #include "encoder_libjpeg.h"
 #include "thumbnailer.h"
 
@@ -25,6 +29,8 @@ public:
 	void process(Camera3RequestDescriptor::StreamBuffer *streamBuffer) override;
 
 private:
+	int encodeConverted(Camera3RequestDescriptor::StreamBuffer *streamBuffer,
+			    std::span<const uint8_t> exifData, unsigned int quality);
 	void generateThumbnail(const libcamera::FrameBuffer &source,
 			       const libcamera::Size &targetSize,
 			       unsigned int quality,
@@ -35,4 +41,9 @@ private:
 	libcamera::Size streamSize_;
 	EncoderLibJpeg thumbnailEncoder_;
 	Thumbnailer thumbnailer_;
+
+	/* Sources without YUV are converted to NV12 first, without thumbnail. */
+	std::unique_ptr<FrameConverter> converter_;
+	EncoderLibJpeg convertedEncoder_;
+	std::vector<uint8_t> converted_;
 };

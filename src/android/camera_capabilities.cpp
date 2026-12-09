@@ -127,6 +127,25 @@ const std::map<int, const Camera3Format> camera3FormatsMap = {
 	},
 };
 
+/*
+ * Formats a camera without YUV output may give instead, in order of preference:
+ * the HAL converts them to YUV (see FrameConverter).
+ */
+const std::vector<PixelFormat> yuvSourceFormats = {
+	formats::ABGR8888,
+	formats::XBGR8888,
+	formats::ARGB8888,
+	formats::XRGB8888,
+	formats::R8,
+	formats::R10,
+};
+
+bool isYuvAndroidFormat(int androidFormat)
+{
+	return androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888 ||
+	       androidFormat == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED;
+}
+
 const std::map<camera_metadata_enum_android_info_supported_hardware_level, std::string>
 hwLevelStrings = {
 	{ ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED,  "LIMITED" },
@@ -607,6 +626,29 @@ int CameraCapabilities::initializeStreamConfigurations()
 			}
 		}
 
+		/*
+		 * Without YUV from the camera, make YUV from what it has:
+		 * report NV12 to Android and probe the source format.
+		 */
+		PixelFormat sourceFormat;
+		if (!mappedFormat.isValid() && isYuvAndroidFormat(androidFormat)) {
+			for (const PixelFormat &pixelFormat : yuvSourceFormats) {
+				cfg.pixelFormat = pixelFormat;
+
+				CameraConfiguration::Status status = cameraConfig->validate();
+				if (status != CameraConfiguration::Invalid &&
+				    cfg.pixelFormat == pixelFormat) {
+					sourceFormat = pixelFormat;
+					mappedFormat = formats::NV12;
+					yuvSourceFormat_ = sourceFormat;
+					LOG(HAL, Info)
+						<< "No YUV from the camera, converting "
+						<< sourceFormat << " to " << camera3Format.name;
+					break;
+				}
+			}
+		}
+
 		if (!mappedFormat.isValid()) {
 			/* If the format is not mandatory, skip it. */
 			if (!camera3Format.mandatory)
@@ -628,15 +670,17 @@ int CameraCapabilities::initializeStreamConfigurations()
 				<< camera3Format.name << " to "
 				<< mappedFormat;
 
+		const PixelFormat probedFormat = sourceFormat.isValid() ? sourceFormat
+								      : mappedFormat;
 		std::vector<Size> resolutions;
-		const PixelFormatInfo &info = PixelFormatInfo::info(mappedFormat);
+		const PixelFormatInfo &info = PixelFormatInfo::info(probedFormat);
 		switch (info.colourEncoding) {
 		case PixelFormatInfo::ColourEncodingRAW:
 			if (info.bitsPerPixel != 16)
 				continue;
 
 			rawStreamAvailable_ = true;
-			resolutions = initializeRawResolutions(mappedFormat);
+			resolutions = initializeRawResolutions(probedFormat);
 			break;
 
 		case PixelFormatInfo::ColourEncodingYUV:
@@ -645,7 +689,7 @@ int CameraCapabilities::initializeStreamConfigurations()
 			 * We support enumerating RGB streams here to allow
 			 * mapping IMPLEMENTATION_DEFINED format to RGB.
 			 */
-			resolutions = initializeYUVResolutions(mappedFormat,
+			resolutions = initializeYUVResolutions(probedFormat,
 							       cameraResolutions);
 			break;
 		}

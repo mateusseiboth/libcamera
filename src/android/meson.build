@@ -32,6 +32,7 @@ android_hal_sources = files([
     'camera_request.cpp',
     'camera_stream.cpp',
     'hal_framebuffer.cpp',
+    'yuv/frame_converter.cpp',
     'yuv/post_processor_yuv.cpp'
 ])
 

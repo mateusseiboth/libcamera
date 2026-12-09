@@ -7,7 +7,10 @@
 
 #pragma once
 
+#include <memory>
+
 #include "../post_processor.h"
+#include "frame_converter.h"
 
 #include <libcamera/geometry.h>
 
@@ -21,6 +24,10 @@ public:
 	void process(Camera3RequestDescriptor::StreamBuffer *streamBuffer) override;
 
 private:
+	int configureConversion(const libcamera::StreamConfiguration &inCfg,
+				const libcamera::StreamConfiguration &outCfg);
+	void processConversion(Camera3RequestDescriptor::StreamBuffer *streamBuffer);
+
 	bool isValidBuffers(const libcamera::FrameBuffer &source,
 			    const CameraBuffer &destination) const;
 	void calculateLengths(const libcamera::StreamConfiguration &inCfg,
@@ -32,4 +39,6 @@ private:
 	unsigned int destinationLength_[2] = {};
 	unsigned int sourceStride_[2] = {};
 	unsigned int destinationStride_[2] = {};
+
+	std::unique_ptr<FrameConverter> converter_;
 };
