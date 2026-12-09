@@ -49,6 +49,7 @@ private:
 	void setupInputMemcpy(const uint8_t *linePointers[]);
 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
 	void memcpyNextLine(const uint8_t *linePointers[]);
+	void maskSamples(std::vector<uint8_t> &line);
 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
 
@@ -676,6 +677,18 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
 	ccmEnabled_ = ccmEnabled;
 
 	/*
+	 * Unpacked 10- and 12-bit samples sit in 16 bits whose high bits are
+	 * zero, and the debayer and statistics code index lookup tables with
+	 * them. A corrupt frame (seen on the IPU6) may have those bits set:
+	 * clear them in the line copies before anything reads the samples.
+	 */
+	const BayerFormat inputBayerFormat = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+	sampleMask_ = inputBayerFormat.packing == BayerFormat::Packing::None &&
+				      inputBayerFormat.bitDepth > 8
+			      ? (1u << inputBayerFormat.bitDepth) - 1
+			      : 0;
+
+	/*
 	 * Lookup tables must be initialized because the initial value is used for
 	 * the first two frames, i.e. until stats processing starts providing its
 	 * own parameters. Let's enforce recomputing lookup tables by setting the
@@ -779,6 +792,7 @@ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
 		memcpy(lineBuffers_[i].data(),
 		       linePointers[i + 1] - lineBufferPadding_,
 		       lineBufferLength_);
+		maskSamples(lineBuffers_[i]);
 		linePointers[i + 1] = lineBuffers_[i].data() + lineBufferPadding_;
 	}
 
@@ -807,9 +821,22 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
 	memcpy(lineBuffers_[lineBufferIndex_].data(),
 	       linePointers[patternHeight] - lineBufferPadding_,
 	       lineBufferLength_);
+	maskSamples(lineBuffers_[lineBufferIndex_]);
 	linePointers[patternHeight] = lineBuffers_[lineBufferIndex_].data() + lineBufferPadding_;
 
 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
+}
+
+void DebayerCpuThread::maskSamples(std::vector<uint8_t> &line)
+{
+	const uint16_t mask = debayer_->sampleMask_;
+
+	if (!mask)
+		return;
+
+	uint16_t *samples = reinterpret_cast<uint16_t *>(line.data());
+	for (size_t i = 0; i < line.size() / sizeof(uint16_t); i++)
+		samples[i] &= mask;
 }
 
 /**

@@ -156,6 +156,7 @@ private:
 	Rectangle window_;
 	std::unique_ptr<SwStatsCpu> stats_;
 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+	uint16_t sampleMask_ = 0; /* Valid bits of unpacked samples, 0 when packed or 8-bit */
 
 	static constexpr unsigned int kMinThreads = 1;
 	static constexpr unsigned int kMaxThreads = 8;
