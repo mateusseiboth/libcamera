@@ -123,9 +123,12 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 
 		/*
 		 * Now check if this is an external camera and assign
-		 * its id accordingly.
+		 * its id accordingly. A camera whose driver reports no
+		 * location counts as external too, unless the
+		 * configuration file places it (see below).
 		 */
-		if (cam->properties().get(properties::Location) == properties::LocationExternal) {
+		const auto location = cam->properties().get(properties::Location);
+		if (!location || *location == properties::LocationExternal) {
 			isCameraExternal = true;
 			id = nextExternalCameraId_;
 		} else {
@@ -134,17 +137,9 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 	}
 
 	/*
-	 * The configuration file must be valid, and contain a corresponding
-	 * entry for internal cameras. External cameras can be initialized
-	 * without configuration file.
+	 * Internal cameras report their location, and libcamera always
+	 * reports a rotation: they need no configuration entry.
 	 */
-	if (!isCameraExternal && !halConfig_.exists()) {
-		LOG(HAL, Error)
-			<< "HAL configuration file is mandatory for internal cameras."
-			<< " Camera " << cam->id() << " failed to load";
-		return;
-	}
-
 	const CameraConfigData *cameraConfigData = halConfig_.cameraConfigData(cam->id());
 
 	/*
@@ -163,12 +158,10 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 		}
 	}
 
-	if (!isCameraExternal && !cameraConfigData) {
-		LOG(HAL, Error)
-			<< "HAL configuration entry for internal camera "
-			<< cam->id() << " is missing";
-		return;
-	}
+	if (!isCameraExternal && !cameraConfigData)
+		LOG(HAL, Debug)
+			<< "No configuration entry for internal camera "
+			<< cam->id() << ", using its properties";
 
 	/* Create a CameraDevice instance to wrap the libcamera Camera. */
 	std::unique_ptr<CameraDevice> camera = CameraDevice::create(id, cam);
