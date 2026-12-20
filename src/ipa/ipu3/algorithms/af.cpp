@@ -20,6 +20,8 @@
 
 #include <libcamera/base/log.h>
 
+#include <libcamera/control_ids.h>
+
 #include <libcamera/ipa/core_ipa_interface.h>
 
 /**
@@ -65,6 +67,17 @@ LOG_DEFINE_CATEGORY(IPU3Af)
  */
 static constexpr uint32_t kMaxFocusSteps = 1023;
 
+/*
+ * Lens positions in dioptres (controls::LensPosition), mapped linearly onto
+ * the VCM steps: step 0, the lens at rest, is taken as infinity and
+ * kMaxFocusSteps as the closest focus.
+ * \todo Calibrate the map for each lens
+ */
+static constexpr float kMaxLensPosition = 10.0f;
+
+/* The lens position in manual mode until the application sets one (1 m). */
+static constexpr float kDefaultLensPosition = 1.0f;
+
 /* Minimum focus step for searching appropriate focus */
 static constexpr uint32_t kCoarseSearchStep = 30;
 static constexpr uint32_t kFineSearchStep = 1;
@@ -106,8 +119,35 @@ static struct ipu3_uapi_af_filter_config afFilterConfigDefault = {
  */
 Af::Af()
 	: focus_(0), bestFocus_(0), currentVariance_(0.0), previousVariance_(0.0),
-	  coarseCompleted_(false), fineCompleted_(false)
+	  coarseCompleted_(false), fineCompleted_(false), hasLens_(false)
 {
+}
+
+static uint32_t lensPositionToFocus(float dioptres)
+{
+	const float position = std::isnan(dioptres)
+			     ? kDefaultLensPosition
+			     : std::clamp(dioptres, 0.0f, kMaxLensPosition);
+
+	return std::lround(position / kMaxLensPosition * kMaxFocusSteps);
+}
+
+static float focusToLensPosition(uint32_t focus)
+{
+	return static_cast<float>(focus) / kMaxFocusSteps * kMaxLensPosition;
+}
+
+/**
+ * \copydoc libcamera::ipa::Algorithm::init
+ */
+int Af::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
+{
+	context.ctrlMap[&controls::AfMode] = ControlInfo(controls::AfModeValues);
+	context.ctrlMap[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
+	context.ctrlMap[&controls::LensPosition] =
+		ControlInfo(0.0f, kMaxLensPosition, kDefaultLensPosition);
+
+	return 0;
 }
 
 /**
@@ -168,14 +208,123 @@ int Af::configure(IPAContext &context, const IPAConfigInfo &configInfo)
 	/* Initial frame ignore counter */
 	afIgnoreFrameReset();
 
-	/* Initial focus value */
-	context.activeState.af.focus = 0;
 	/* Maximum variance of the AF statistics */
 	context.activeState.af.maxVariance = 0;
 	/* The stable AF value flag. if it is true, the AF should be in a stable state. */
 	context.activeState.af.stable = false;
 
+	hasLens_ = configInfo.lensControls.find(V4L2_CID_FOCUS_ABSOLUTE) !=
+		   configInfo.lensControls.end();
+
+	/*
+	 * Start in manual mode, the default of controls::AfMode, with the lens
+	 * at the default position. The lens only scans in auto mode after an
+	 * AfTrigger and in continuous mode.
+	 */
+	context.activeState.af.mode = controls::AfModeManual;
+	context.activeState.af.state = controls::AfStateIdle;
+	context.activeState.af.focus = lensPositionToFocus(kDefaultLensPosition);
+
 	return 0;
+}
+
+/**
+ * \copydoc libcamera::ipa::Algorithm::queueRequest
+ */
+void Af::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+		      [[maybe_unused]] IPAFrameContext &frameContext,
+		      const ControlList &controls)
+{
+	const auto &mode = controls.get(controls::AfMode);
+	if (mode)
+		setMode(context, *mode);
+
+	const auto &trigger = controls.get(controls::AfTrigger);
+	if (trigger)
+		setTrigger(context, *trigger);
+
+	const auto &lensPosition = controls.get(controls::LensPosition);
+	if (lensPosition && context.activeState.af.mode == controls::AfModeManual)
+		context.activeState.af.focus = lensPositionToFocus(*lensPosition);
+}
+
+/**
+ * \brief Switch the AF mode
+ * \param[in] context The shared IPA context
+ * \param[in] mode The new AF mode
+ *
+ * Leaving a mode cancels its scan and leaves the lens where it is. Continuous
+ * mode starts a scan at once.
+ */
+void Af::setMode(IPAContext &context, int32_t mode)
+{
+	auto &af = context.activeState.af;
+
+	if (mode == af.mode)
+		return;
+
+	switch (mode) {
+	case controls::AfModeManual:
+	case controls::AfModeAuto:
+		af.mode = static_cast<controls::AfModeEnum>(mode);
+		af.state = controls::AfStateIdle;
+		break;
+	case controls::AfModeContinuous:
+		af.mode = controls::AfModeContinuous;
+		afStartScan(context);
+		break;
+	default:
+		LOG(IPU3Af, Warning) << "Unsupported AF mode " << mode;
+		break;
+	}
+}
+
+/**
+ * \brief Start or cancel a scan in auto mode
+ * \param[in] context The shared IPA context
+ * \param[in] trigger The AF trigger
+ *
+ * A start is ignored while a scan runs, a cancel when none runs. A cancelled
+ * scan leaves the lens where it is. Both are ignored outside auto mode.
+ */
+void Af::setTrigger(IPAContext &context, int32_t trigger)
+{
+	auto &af = context.activeState.af;
+
+	if (af.mode != controls::AfModeAuto)
+		return;
+
+	switch (trigger) {
+	case controls::AfTriggerStart:
+		if (af.state != controls::AfStateScanning)
+			afStartScan(context);
+		break;
+	case controls::AfTriggerCancel:
+		if (af.state == controls::AfStateScanning)
+			af.state = controls::AfStateIdle;
+		break;
+	default:
+		break;
+	}
+}
+
+/**
+ * \brief Start a focus scan from the infinity end of the lens range
+ * \param[in] context The shared IPA context
+ */
+void Af::afStartScan(IPAContext &context)
+{
+	context.activeState.af.maxVariance = 0;
+	context.activeState.af.focus = 0;
+	context.activeState.af.stable = false;
+	context.activeState.af.state = controls::AfStateScanning;
+	focus_ = 0;
+	bestFocus_ = 0;
+	previousVariance_ = 0.0;
+	coarseCompleted_ = false;
+	fineCompleted_ = false;
+	maxStep_ = kMaxFocusSteps;
+	afIgnoreFrameReset();
 }
 
 /**
@@ -422,7 +571,7 @@ bool Af::afIsOutOfFocus(IPAContext &context)
 void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		 [[maybe_unused]] IPAFrameContext &frameContext,
 		 const ipu3_uapi_stats_3a *stats,
-		 [[maybe_unused]] ControlList &metadata)
+		 ControlList &metadata)
 {
 	/* Evaluate the AF buffer length */
 	uint32_t afRawBufferLen = context.configuration.af.afGrid.width *
@@ -440,6 +589,55 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 	 */
 	currentVariance_ = afEstimateVariance(y_items, !coarseCompleted_);
 
+	switch (context.activeState.af.mode) {
+	case controls::AfModeAuto:
+		afProcessScan(context);
+		break;
+	case controls::AfModeContinuous:
+		afProcessContinuous(context);
+		break;
+	default:
+		break;
+	}
+
+	if (!hasLens_)
+		return;
+
+	metadata.set(controls::AfMode,
+		     static_cast<int32_t>(context.activeState.af.mode));
+	metadata.set(controls::AfState,
+		     static_cast<int32_t>(context.activeState.af.state));
+	metadata.set(controls::LensPosition,
+		     focusToLensPosition(context.activeState.af.focus));
+}
+
+/**
+ * \brief Run the scan started by an AfTrigger in auto mode
+ * \param[in] context The shared IPA context
+ *
+ * The scan stops once it finds the focus, and the lens stays there until the
+ * next trigger.
+ */
+void Af::afProcessScan(IPAContext &context)
+{
+	if (context.activeState.af.state != controls::AfStateScanning)
+		return;
+
+	afCoarseScan(context);
+	afFineScan(context);
+
+	if (context.activeState.af.stable)
+		context.activeState.af.state = controls::AfStateFocused;
+}
+
+/**
+ * \brief Keep the image in focus in continuous mode
+ * \param[in] context The shared IPA context
+ *
+ * Scan until the focus is found, then scan again when the image loses it.
+ */
+void Af::afProcessContinuous(IPAContext &context)
+{
 	if (!context.activeState.af.stable) {
 		afCoarseScan(context);
 		afFineScan(context);
@@ -449,6 +647,10 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		else
 			afIgnoreFrameReset();
 	}
+
+	context.activeState.af.state = context.activeState.af.stable
+				     ? controls::AfStateFocused
+				     : controls::AfStateScanning;
 }
 
 REGISTER_IPA_ALGORITHM(Af, "Af")

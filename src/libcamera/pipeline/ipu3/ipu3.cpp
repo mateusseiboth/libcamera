@@ -1021,6 +1021,13 @@ int PipelineHandlerIPU3::updateControls(IPU3CameraData *data)
 	for (const auto &ipaControl : data->ipaControls_)
 		controls[ipaControl.first] = ipaControl.second;
 
+	/* The focus controls of the IPA only apply to a sensor with a lens. */
+	if (!sensor->focusLens()) {
+		controls.erase(&controls::AfMode);
+		controls.erase(&controls::AfTrigger);
+		controls.erase(&controls::LensPosition);
+	}
+
 	data->controlInfo_ = ControlInfoMap(std::move(controls),
 					    controls::controls);
 

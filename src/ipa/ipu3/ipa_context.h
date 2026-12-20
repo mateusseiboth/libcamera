@@ -12,6 +12,7 @@
 
 #include <libcamera/base/utils.h>
 
+#include <libcamera/control_ids.h>
 #include <libcamera/controls.h>
 #include <libcamera/geometry.h>
 
@@ -48,6 +49,8 @@ struct IPAActiveState {
 		uint32_t focus;
 		double maxVariance;
 		bool stable;
+		controls::AfModeEnum mode;
+		controls::AfStateEnum state;
 	} af;
 
 	agc::ActiveState agc;
