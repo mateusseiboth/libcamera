@@ -8,6 +8,7 @@
 #include "camera_device.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include <sys/mman.h>
@@ -198,6 +199,144 @@ void sortCamera3StreamConfigs(std::vector<Camera3StreamConfig> &unsortedConfigs,
 	ASSERT(sortedConfigs.size() == unsortedConfigs.size());
 
 	unsortedConfigs = sortedConfigs;
+}
+
+/*
+ * Sort \a streamConfigs and make the camera configuration for them, or none
+ * when the camera cannot produce them as they are.
+ */
+std::unique_ptr<CameraConfiguration>
+validateStreamConfigs(Camera *camera, Orientation orientation,
+		      std::vector<Camera3StreamConfig> &streamConfigs,
+		      const camera3_stream_t *jpegStream)
+{
+	sortCamera3StreamConfigs(streamConfigs, jpegStream);
+
+	std::unique_ptr<CameraConfiguration> config = camera->generateConfiguration();
+	if (!config) {
+		LOG(HAL, Error) << "Failed to generate camera configuration";
+		return nullptr;
+	}
+	config->orientation = orientation;
+
+	for (const auto &streamConfig : streamConfigs)
+		config->addConfiguration(streamConfig.config);
+
+	switch (config->validate()) {
+	case CameraConfiguration::Valid:
+		return config;
+	case CameraConfiguration::Adjusted:
+		LOG(HAL, Info) << "Camera configuration adjusted";
+
+		for (const StreamConfiguration &cfg : *config)
+			LOG(HAL, Info) << " - " << cfg.toString();
+
+		return nullptr;
+	case CameraConfiguration::Invalid:
+		LOG(HAL, Info) << "Camera configuration invalid";
+		return nullptr;
+	}
+
+	return nullptr;
+}
+
+/*
+ * Whether the streams of \a streamConfig can be made in software from a larger
+ * NV12 stream: YUV streams, without a JPEG stream.
+ */
+bool isMappable(const Camera3StreamConfig &streamConfig)
+{
+	if (streamConfig.config.pixelFormat != formats::NV12)
+		return false;
+
+	return std::all_of(streamConfig.streams.begin(), streamConfig.streams.end(),
+			   [](const Camera3StreamConfig::Camera3Stream &stream) {
+				   return stream.type != CameraStream::Type::Internal &&
+					  stream.stream->format != HAL_PIXEL_FORMAT_BLOB;
+			   });
+}
+
+/*
+ * The NV12 configuration to make the configuration \a source of \a
+ * streamConfigs from: at least as large in both directions, the nearest in
+ * aspect ratio (the least cropped away), then the smallest (the least to
+ * scale). -1 when there is none.
+ */
+int findMappingTarget(const std::vector<Camera3StreamConfig> &streamConfigs,
+		      size_t source)
+{
+	const Size &size = streamConfigs[source].config.size;
+	const double aspectRatio = std::log(static_cast<double>(size.width) / size.height);
+	const auto rank = [aspectRatio](const Size &target) {
+		const double targetAspectRatio =
+			std::log(static_cast<double>(target.width) / target.height);
+		return std::make_pair(std::abs(targetAspectRatio - aspectRatio),
+				      static_cast<uint64_t>(target.width) * target.height);
+	};
+
+	int target = -1;
+	for (size_t i = 0; i < streamConfigs.size(); ++i) {
+		const StreamConfiguration &cfg = streamConfigs[i].config;
+		if (i == source || cfg.pixelFormat != formats::NV12 ||
+		    cfg.size.width < size.width || cfg.size.height < size.height)
+			continue;
+
+		if (target >= 0 && rank(cfg.size) >= rank(streamConfigs[target].config.size))
+			continue;
+
+		target = i;
+	}
+
+	return target;
+}
+
+/*
+ * The camera may have fewer YUV outputs than Android asks for: the IPU3's ImgU
+ * has two, and a still capture asked for a preview, a YUV stream and a JPEG
+ * stream of three sizes (#466). Make the smallest YUV stream that can be made
+ * from a larger NV12 stream in software instead, cropped to its aspect ratio
+ * and scaled, as a JPEG stream is made from a YUV one. False when no stream
+ * can.
+ */
+bool mapSmallestYuvStream(std::vector<Camera3StreamConfig> &streamConfigs)
+{
+	std::vector<size_t> sources;
+	for (size_t i = 0; i < streamConfigs.size(); ++i) {
+		if (isMappable(streamConfigs[i]))
+			sources.push_back(i);
+	}
+
+	std::sort(sources.begin(), sources.end(),
+		  [&streamConfigs](size_t a, size_t b) {
+			  const Size &sizeA = streamConfigs[a].config.size;
+			  const Size &sizeB = streamConfigs[b].config.size;
+			  return static_cast<uint64_t>(sizeA.width) * sizeA.height <
+				 static_cast<uint64_t>(sizeB.width) * sizeB.height;
+		  });
+
+	for (size_t source : sources) {
+		const int target = findMappingTarget(streamConfigs, source);
+		if (target < 0)
+			continue;
+
+		Camera3StreamConfig &from = streamConfigs[source];
+		Camera3StreamConfig &to = streamConfigs[target];
+
+		LOG(HAL, Info) << "Making " << from.config.size << " from "
+			       << to.config.size << " in software";
+
+		/* Software reads the target's frames and writes the streams. */
+		to.streams[0].stream->usage |= GRALLOC_USAGE_SW_READ_OFTEN;
+		for (const auto &stream : from.streams) {
+			stream.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
+			to.streams.push_back({ stream.stream, CameraStream::Type::Mapped });
+		}
+
+		streamConfigs.erase(streamConfigs.begin() + source);
+		return true;
+	}
+
+	return false;
 }
 
 const char *rotationToString(int rotation)
@@ -622,17 +761,6 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 #endif
 
 	/*
-	 * Generate an empty configuration, and construct a StreamConfiguration
-	 * for each camera3_stream to add to it.
-	 */
-	std::unique_ptr<CameraConfiguration> config = camera_->generateConfiguration();
-	if (!config) {
-		LOG(HAL, Error) << "Failed to generate camera configuration";
-		return -EINVAL;
-	}
-	config->orientation = capabilities_.imageOrientation();
-
-	/*
 	 * Clear and remove any existing configuration from previous calls, and
 	 * ensure the required entries are available without further
 	 * reallocation.
@@ -810,45 +938,39 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	if (!convertedStreams.empty())
 		streamConfigs.push_back(convertedStreamConfig(convertedStreams, sourceFormat));
 
-	sortCamera3StreamConfigs(streamConfigs, jpegStream);
-	for (const auto &streamConfig : streamConfigs) {
-		config->addConfiguration(streamConfig.config);
+	/*
+	 * Construct a StreamConfiguration for each configuration. When the
+	 * camera cannot produce them all, make YUV streams from larger ones in
+	 * software, one at a time, until it can.
+	 */
+	std::unique_ptr<CameraConfiguration> config =
+		validateStreamConfigs(camera_.get(), capabilities_.imageOrientation(),
+				      streamConfigs, jpegStream);
+	while (!config && mapSmallestYuvStream(streamConfigs))
+		config = validateStreamConfigs(camera_.get(),
+					       capabilities_.imageOrientation(),
+					       streamConfigs, jpegStream);
+	if (!config)
+		return -EINVAL;
 
+	for (const auto &[index, streamConfig] : utils::enumerate(streamConfigs)) {
 		CameraStream *sourceStream = nullptr;
 		for (auto &stream : streamConfig.streams) {
 			streams_.emplace_back(this, config.get(), stream.type,
-					      stream.stream, sourceStream,
-					      config->size() - 1);
+					      stream.stream, sourceStream, index);
 			stream.stream->priv = static_cast<void *>(&streams_.back());
 
 			/*
 			 * The streamConfig.streams vector contains as its first
 			 * element a Direct (or Internal) stream, and then an
-			 * optional set of Mapped streams derived from the
-			 * Direct stream. Cache the Direct stream pointer, to
-			 * be used when constructing the subsequent mapped
-			 * streams. Converted streams map on an Internal one.
+			 * optional set of Mapped streams derived from it. Cache
+			 * the first stream pointer, to be used when constructing
+			 * the subsequent mapped streams.
 			 */
 			if (stream.type == CameraStream::Type::Direct ||
-			    (stream.type == CameraStream::Type::Internal &&
-			     sourceFormat.isValid()))
+			    stream.type == CameraStream::Type::Internal)
 				sourceStream = &streams_.back();
 		}
-	}
-
-	switch (config->validate()) {
-	case CameraConfiguration::Valid:
-		break;
-	case CameraConfiguration::Adjusted:
-		LOG(HAL, Info) << "Camera configuration adjusted";
-
-		for (const StreamConfiguration &cfg : *config)
-			LOG(HAL, Info) << " - " << cfg.toString();
-
-		return -EINVAL;
-	case CameraConfiguration::Invalid:
-		LOG(HAL, Info) << "Camera configuration invalid";
-		return -EINVAL;
 	}
 
 	/*

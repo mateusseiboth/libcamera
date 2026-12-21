@@ -28,6 +28,8 @@ class FrameConverter
 {
 public:
 	static bool isSupported(const libcamera::PixelFormat &format);
+	static libcamera::Rectangle centreCrop(const libcamera::Size &in,
+					       const libcamera::Size &out);
 
 	int configure(const libcamera::StreamConfiguration &inCfg,
 		      const libcamera::Size &outSize);
