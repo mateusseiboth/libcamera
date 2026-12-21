@@ -30,6 +30,32 @@ using namespace libcamera;
 
 LOG_DECLARE_CATEGORY(HAL)
 
+namespace {
+
+/*
+ * A camera with a single plane format writes the chroma right after its luma
+ * lines, at the stream's stride. Say so when gralloc put it elsewhere: the
+ * post-processors would read the chroma from the wrong place.
+ */
+void checkLayout(const FrameBuffer &buffer, const StreamConfiguration &cfg)
+{
+	const auto &planes = buffer.planes();
+	if (planes.size() != 2 || !cfg.stride)
+		return;
+
+	const uint64_t chromaOffset = planes[1].offset - planes[0].offset;
+	const uint64_t cameraOffset = static_cast<uint64_t>(cfg.stride) * cfg.size.height;
+	if (chromaOffset == cameraOffset)
+		return;
+
+	LOG(HAL, Warning)
+		<< "Internal " << cfg.toString() << " buffer has its chroma at "
+		<< chromaOffset << " bytes, the camera writes it at "
+		<< cameraOffset;
+}
+
+} /* namespace */
+
 /*
  * \class CameraStream
  * \brief Map a camera3_stream_t to a StreamConfiguration
@@ -228,10 +254,23 @@ FrameBuffer *CameraStream::getBuffer()
 		 *
 		 * \todo Store a reference to the format of the source stream
 		 * instead of hardcoding.
+		 *
+		 * The camera writes the buffer and a post-processor reads it,
+		 * whatever the Android stream is. A JPEG stream's usage has no
+		 * camera write, and gralloc then laid the buffer out for the
+		 * GPU instead of the camera: the IPU3's ImgU wrote the chroma
+		 * plane before where the buffer has it, and photos had a green
+		 * band at the bottom (#460).
 		 */
 		auto frameBuffer = allocator_->allocate(HAL_PIXEL_FORMAT_YCBCR_420_888,
 							configuration().size,
-							camera3Stream_->usage);
+							camera3Stream_->usage |
+								GRALLOC_USAGE_HW_CAMERA_WRITE |
+								GRALLOC_USAGE_SW_READ_OFTEN);
+		if (!frameBuffer)
+			return nullptr;
+
+		checkLayout(*frameBuffer, configuration());
 		allocatedBuffers_.push_back(std::move(frameBuffer));
 		buffers_.emplace_back(allocatedBuffers_.back().get());
 	}

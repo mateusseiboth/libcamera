@@ -1019,6 +1019,10 @@ int CameraSensorLegacy::setTestPatternMode(controls::draft::TestPatternModeEnum 
 		return 0;
 
 	if (testPatternModes_.empty()) {
+		/* A sensor without test patterns is always in the "off" mode. */
+		if (mode == controls::draft::TestPatternModeOff)
+			return 0;
+
 		LOG(CameraSensor, Error)
 			<< "Camera sensor does not support test pattern modes.";
 		return -EINVAL;

@@ -99,6 +99,12 @@ namespace libcamera::ipa::ipu3 {
  *
  * \var IPAActiveState::af.stable
  * \brief It is set to true, if the best focus is found
+ *
+ * \var IPAActiveState::af.mode
+ * \brief The AF mode set by the application (controls::AfMode)
+ *
+ * \var IPAActiveState::af.state
+ * \brief The AF state reported to the application (controls::AfState)
  */
 
 /**

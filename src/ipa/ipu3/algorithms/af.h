@@ -11,6 +11,7 @@
 
 #include <libcamera/base/utils.h>
 
+#include <libcamera/control_ids.h>
 #include <libcamera/geometry.h>
 
 #include "algorithm.h"
@@ -30,7 +31,11 @@ public:
 	Af();
 	~Af() = default;
 
+	int init(IPAContext &context, const ValueNode &tuningData) override;
 	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
+	void queueRequest(IPAContext &context, const uint32_t frame,
+			  IPAFrameContext &frameContext,
+			  const ControlList &controls) override;
 	void prepare(IPAContext &context, const uint32_t frame,
 		     IPAFrameContext &frameContext,
 		     ipu3_uapi_params *params) override;
@@ -40,6 +45,11 @@ public:
 		     ControlList &metadata) override;
 
 private:
+	void setMode(IPAContext &context, int32_t mode);
+	void setTrigger(IPAContext &context, int32_t trigger);
+	void afStartScan(IPAContext &context);
+	void afProcessScan(IPAContext &context);
+	void afProcessContinuous(IPAContext &context);
 	void afCoarseScan(IPAContext &context);
 	void afFineScan(IPAContext &context);
 	bool afScan(IPAContext &context, int min_step);
@@ -66,6 +76,8 @@ private:
 	bool coarseCompleted_;
 	/* If the fine scan completes, it is set to true. */
 	bool fineCompleted_;
+	/* True when a lens (VCM) is attached to the sensor. */
+	bool hasLens_;
 };
 
 } /* namespace ipa::ipu3::algorithms */

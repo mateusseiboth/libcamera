@@ -35,7 +35,8 @@ int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
 		return -EINVAL;
 	}
 
-	if (inCfg.size < outCfg.size) {
+	if (outCfg.size.width > inCfg.size.width ||
+	    outCfg.size.height > inCfg.size.height) {
 		LOG(YUV, Error) << "Up-scaling is not supported"
 				<< " (from " << inCfg.size
 				<< " to " << outCfg.size << ")";
@@ -124,11 +125,15 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 	const unsigned int destinationStrideUV =
 		destination->stride(1) ? destination->stride(1) : destinationStride_[1];
 
-	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
-				    sourceStride_[0],
-				    sourceMapped.planes()[1].data(),
-				    sourceStride_[1],
-				    sourceSize_.width, sourceSize_.height,
+	/* The crop starts on an even pixel and line, on a chroma sample. */
+	const uint8_t *sourceY = sourceMapped.planes()[0].data() +
+				 crop_.y * sourceStride_[0] + crop_.x;
+	const uint8_t *sourceUV = sourceMapped.planes()[1].data() +
+				  crop_.y / 2 * sourceStride_[1] + crop_.x;
+
+	int ret = libyuv::NV12Scale(sourceY, sourceStride_[0],
+				    sourceUV, sourceStride_[1],
+				    crop_.width, crop_.height,
 				    destination->plane(0).data(),
 				    destinationStrideY,
 				    destination->plane(1).data(),
@@ -190,6 +195,11 @@ void PostProcessorYuv::calculateLengths(const StreamConfiguration &inCfg,
 {
 	sourceSize_ = inCfg.size;
 	destinationSize_ = outCfg.size;
+	/*
+	 * A stream made from a larger one of another aspect ratio takes its
+	 * centre, as the sensor's crop would (#466). The whole frame otherwise.
+	 */
+	crop_ = FrameConverter::centreCrop(sourceSize_, destinationSize_);
 
 	const PixelFormatInfo &nv12Info = PixelFormatInfo::info(formats::NV12);
 	for (unsigned int i = 0; i < 2; i++) {

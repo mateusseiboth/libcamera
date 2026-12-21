@@ -34,8 +34,10 @@ bool isRgb(const PixelFormat &format)
 	       format == formats::ARGB8888 || format == formats::XRGB8888;
 }
 
+} /* namespace */
+
 /* The largest centred rectangle of \a in with the aspect ratio of \a out. */
-Rectangle centreCrop(const Size &in, const Size &out)
+Rectangle FrameConverter::centreCrop(const Size &in, const Size &out)
 {
 	Size crop = in;
 
@@ -51,8 +53,6 @@ Rectangle centreCrop(const Size &in, const Size &out)
 	return Rectangle(((in.width - crop.width) / 2) & ~1u,
 			 ((in.height - crop.height) / 2) & ~1u, crop);
 }
-
-} /* namespace */
 
 bool FrameConverter::isSupported(const PixelFormat &format)
 {

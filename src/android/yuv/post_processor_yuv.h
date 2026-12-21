@@ -35,6 +35,7 @@ private:
 
 	libcamera::Size sourceSize_;
 	libcamera::Size destinationSize_;
+	libcamera::Rectangle crop_;
 	unsigned int sourceLength_[2] = {};
 	unsigned int destinationLength_[2] = {};
 	unsigned int sourceStride_[2] = {};

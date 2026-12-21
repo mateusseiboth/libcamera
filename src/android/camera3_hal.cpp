@@ -5,6 +5,8 @@
  * Android Camera HALv3 module
  */
 
+#include <stdlib.h>
+
 #include <hardware/camera_common.h>
 
 #include <libcamera/base/log.h>
@@ -58,6 +60,20 @@ static int hal_set_torch_mode([[maybe_unused]] const char *camera_id,
  */
 static int hal_init()
 {
+	/*
+	 * libcamera logs to std::cerr unless told otherwise, and the stderr
+	 * of a camera provider service goes nowhere. Log to syslog, which
+	 * bionic writes to logcat, with warnings and errors from everything
+	 * and the information messages of the HAL, the IPA modules and the
+	 * IPU3 pipeline and IPA. LIBCAMERA_LOG_FILE and LIBCAMERA_LOG_LEVELS
+	 * set for the service still win. This runs before the first log
+	 * message, which reads them, and an isolated IPA proxy inherits them.
+	 */
+	setenv("LIBCAMERA_LOG_FILE", "syslog", 0);
+	setenv("LIBCAMERA_LOG_LEVELS",
+	       "*:WARN,HAL:INFO,Camera:INFO,IPAManager:INFO,IPAProxy:INFO,"
+	       "IPU3*:INFO,IPAIPU3:INFO", 0);
+
 	LOG(HAL, Info) << "Initialising Android camera HAL";
 
 	CameraHalManager::instance()->init();

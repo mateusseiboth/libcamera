@@ -519,6 +519,19 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("gc08a3", CameraSensorHelperGc08a3)
 
+class CameraSensorHelperGc5024 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperGc5024()
+	{
+		/* The sensor subtracts its own black level (on-chip BLC). */
+		blackLevel_ = 0;
+		/* The driver's gain code is the gain in units of 1/64. */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 64 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("gc5024", CameraSensorHelperGc5024)
+
 class CameraSensorHelperHm1246 : public CameraSensorHelper
 {
 public:
