@@ -102,19 +102,23 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
 	nv_ = pixelFormatInfo_->numPlanes() == 2;
 	nvSwap_ = info.nvSwap;
 
+	/*
+	 * The lines are as long as the stream says, which may be more than the
+	 * width: the IPU3's ImgU writes lines of a multiple of 64 bytes (#460).
+	 */
+	stride_ = cfg.stride ? cfg.stride : pixelFormatInfo_->stride(cfg.size.width, 0);
+
 	return 0;
 }
 
 void EncoderLibJpeg::compressRGB(const std::vector<std::span<uint8_t>> &planes)
 {
 	unsigned char *src = const_cast<unsigned char *>(planes[0].data());
-	/* \todo Stride information should come from buffer configuration. */
-	unsigned int stride = pixelFormatInfo_->stride(compress_.image_width, 0);
 
 	JSAMPROW row_pointer[1];
 
 	while (compress_.next_scanline < compress_.image_height) {
-		row_pointer[0] = &src[compress_.next_scanline * stride];
+		row_pointer[0] = &src[compress_.next_scanline * stride_];
 		jpeg_write_scanlines(&compress_, row_pointer, 1);
 	}
 }
@@ -135,10 +139,17 @@ void EncoderLibJpeg::compressNV(const std::vector<std::span<uint8_t>> &planes)
 	 * Possible hints at:
 	 * https://sourceforge.net/p/libjpeg/mailman/message/30815123/
 	 */
-	unsigned int y_stride = pixelFormatInfo_->stride(compress_.image_width, 0);
-	unsigned int c_stride = pixelFormatInfo_->stride(compress_.image_width, 1);
+	/*
+	 * The planes come from the mapped frame, at the offsets the buffer has
+	 * them, and the chroma lines have the luma stride scaled as the format
+	 * scales the width.
+	 */
+	unsigned int width_y = pixelFormatInfo_->stride(compress_.image_width, 0);
+	unsigned int width_c = pixelFormatInfo_->stride(compress_.image_width, 1);
+	unsigned int y_stride = stride_;
+	unsigned int c_stride = static_cast<uint64_t>(stride_) * width_c / width_y;
 
-	unsigned int horzSubSample = 2 * compress_.image_width / c_stride;
+	unsigned int horzSubSample = 2 * compress_.image_width / width_c;
 	unsigned int vertSubSample = pixelFormatInfo_->planes[1].verticalSubSampling;
 
 	unsigned int c_inc = horzSubSample == 1 ? 2 : 0;
