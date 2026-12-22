@@ -7,6 +7,8 @@
 
 #include "blc.h"
 
+#include <libcamera/base/log.h>
+
 /**
  * \file blc.h
  * \brief IPU3 Black Level Correction control
@@ -15,6 +17,8 @@
 namespace libcamera {
 
 namespace ipa::ipu3::algorithms {
+
+LOG_DEFINE_CATEGORY(IPU3Blc)
 
 /**
  * \class BlackLevelCorrection
@@ -61,7 +65,7 @@ static uint16_t readBlackLevel(const IPAContext &context)
  * channel and enable the corresponding ImgU block processing.
  */
 void BlackLevelCorrection::prepare(IPAContext &context,
-				   [[maybe_unused]] const uint32_t frame,
+				   const uint32_t frame,
 				   [[maybe_unused]] IPAFrameContext &frameContext,
 				   ipu3_uapi_params *params)
 {
@@ -73,6 +77,9 @@ void BlackLevelCorrection::prepare(IPAContext &context,
 	 * tuning processes.
 	 */
 	const uint16_t level = readBlackLevel(context);
+	/* Once per stream, with the white balance's lines (#466). */
+	if (frame == 0)
+		LOG(IPU3Blc, Info) << "black level " << level << " of 1023";
 
 	params->obgrid_param.gr = level;
 	params->obgrid_param.r = level;

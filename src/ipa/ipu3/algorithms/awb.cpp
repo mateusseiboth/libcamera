@@ -465,7 +465,7 @@ Ipu3AwbStats Awb::calculateRgbMeans(const ipu3_uapi_stats_3a *stats)
 /**
  * \copydoc libcamera::ipa::Algorithm::process
  */
-void Awb::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+void Awb::process(IPAContext &context, const uint32_t frame,
 		  IPAFrameContext &frameContext,
 		  [[maybe_unused]] const ipu3_uapi_stats_3a *stats,
 		  ControlList &metadata)
@@ -474,6 +474,26 @@ void Awb::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 
 	awbAlgo_.process(context.activeState.awb, frameContext.awb, awbStats,
 			 kDefaultLux, metadata);
+
+	/*
+	 * Every kLogInterval frames, what the white balance worked from and
+	 * what it chose: the zones bright enough to count (fewer than 11 and
+	 * the gains are left as they were), the green-normalised means of the
+	 * zones and the gains. A camera that came out green showed none of
+	 * this in its log (#466).
+	 */
+	static constexpr uint32_t kLogInterval = 60;
+	if (frame % kLogInterval == 0) {
+		const RGB<double> &gains = context.activeState.awb.automatic.gains;
+		LOG(IPU3Awb, Info)
+			<< "frame " << frame << ": " << zones_.size()
+			<< " zones of " << kAwbStatsSizeX * kAwbStatsSizeY
+			<< (awbStats.valid() ? "" : " (too few, gains kept)")
+			<< ", means " << awbStats.rgbMeans()
+			<< ", gains r " << gains.r() << " g " << gains.g()
+			<< " b " << gains.b() << ", auto "
+			<< context.activeState.awb.autoEnabled;
+	}
 }
 
 REGISTER_IPA_ALGORITHM(Awb, "Awb")
