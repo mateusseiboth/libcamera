@@ -42,7 +42,7 @@ public:
 	 * \param rgbMeans A vector of doubles representing the RGB mean values
 	 */
 	Ipu3AwbStats(const RGB<double> &rgbMeans)
-		: rgbMeans_(rgbMeans)
+		: rgbMeans_(rgbMeans), valid_(true)
 	{
 		rg_ = rgbMeans_.r() / rgbMeans_.g();
 		bg_ = rgbMeans_.b() / rgbMeans_.g();
@@ -53,9 +53,10 @@ public:
 	RGB<double> rgbMeans() const override;
 
 private:
-	RGB<double> rgbMeans_;
-	double rg_;
-	double bg_;
+	RGB<double> rgbMeans_{ 0.0 };
+	double rg_ = 0.0;
+	double bg_ = 0.0;
+	bool valid_ = false;
 };
 
 double Ipu3AwbStats::computeColourError(const RGB<double> &gains) const
@@ -77,11 +78,16 @@ bool Ipu3AwbStats::valid() const
 	 * This validity assessment is designed to allow libipa to decide
 	 * whether there's enough information in the statistics for a frame to
 	 * be useful. The IPU3 implementation already drops any statistics zone
-	 * with an average value below a threshold though so we don't need to do
-	 * it in libipa. Report all stats as valid.
+	 * with an average value below a threshold, and calculateRgbMeans()
+	 * returns default-constructed statistics when too few zones are left.
+	 * Those carry no means, and reporting them as valid would make the
+	 * grey world compute zero gains, clamped to 1.0, and pull the gains
+	 * back to unity in every dark frame. Report them as invalid so that
+	 * libipa keeps the last gains, as the IPU3 AWB did before it moved to
+	 * libipa.
 	 */
 
-	return true;
+	return valid_;
 }
 
 RGB<double> Ipu3AwbStats::rgbMeans() const
