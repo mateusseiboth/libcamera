@@ -1423,13 +1423,21 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 			cfg.frameSize = format.planes[0].size;
 		}
 
+		/*
+		 * A buffer count of 0 asks for none in particular: filling in
+		 * the default, as for an unspecified color space, adjusts no
+		 * request. Only a count above the maximum is adjusted. The
+		 * Android HAL leaves the count at 0 and refuses an Adjusted
+		 * configuration, so every simple pipeline camera (IPU6 on the
+		 * Surface Go 4) failed to configure its streams.
+		 */
 		const unsigned int bufferCount = cfg.bufferCount;
 		if (!bufferCount)
 			cfg.bufferCount = kNumBuffersDefault;
 		else if (bufferCount > kNumBuffersMax)
 			cfg.bufferCount = kNumBuffersMax;
 
-		if (cfg.bufferCount != bufferCount) {
+		if (bufferCount && cfg.bufferCount != bufferCount) {
 			LOG(SimplePipeline, Debug)
 				<< "Adjusting bufferCount from " << bufferCount
 				<< " to " << cfg.bufferCount;
