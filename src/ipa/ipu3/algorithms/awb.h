@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include <linux/intel-ipu3.h>
@@ -57,7 +58,7 @@ public:
 
 private:
 	Ipu3AwbStats calculateRgbMeans(const ipu3_uapi_stats_3a *stats);
-	void generateZones();
+	void generateZones(uint32_t minGreenLevel);
 	void generateAwbStats(const ipu3_uapi_stats_3a *stats);
 	void clearAwbStats();
 	void awbGreyWorld();
@@ -72,6 +73,11 @@ private:
 	uint32_t cellsPerZoneX_;
 	uint32_t cellsPerZoneY_;
 	uint32_t cellsPerZoneThreshold_;
+
+	/* The zones are the dim ones (kMinGreenLevelInDimZone and up). */
+	bool dimZones_ = false;
+	/* The last automatic estimate, kept across configurations. */
+	std::optional<ipa::awb::Context> lastAutomatic_;
 };
 
 } /* namespace ipa::ipu3::algorithms */
